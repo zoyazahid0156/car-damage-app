@@ -17,3 +17,14 @@ check_coco.py
 check_part_crops_17.py
 check_patchcore_dataset.py
 train_yolo_damage.py
+merge_coco.py
+rebuild_car_parts_17.py
+make_patchcore_split.py
+train_all_patchcore_17.py
+export_production_patchcore_17.py
+test_all_patchcore_clean_17.py
+convert_coco_to_yolo.py
+prepare_detector_17.py
+train_detector_17.py
+train_yolo_17.py
+test_yolo_283.py

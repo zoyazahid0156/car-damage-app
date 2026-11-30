@@ -23,7 +23,7 @@ from datetime import datetime
 from pathlib import Path
 
 FINAL_JSON = Path("car_parts_17_coco_final.json")       # the big existing file (will be updated)
-NEW_JSON = Path(sys.argv[1] if len(sys.argv) > 1 else "car_parts_17_coco_300_475.json")   # file from manual_labeler.py (or give its name: python merge_coco.py file.json)
+NEW_JSON = Path(sys.argv[1] if len(sys.argv) > 1 else "car_parts_17_coco_476_684.json")   # file from manual_labeler.py (or give its name: python merge_coco.py file.json)
 OUT_JSON = FINAL_JSON                                   # set to another name to keep FINAL untouched
 SKIP_DUPLICATES = False   # False = STOP if a new file name already exists in FINAL (safe). True = skip those images.
 
