@@ -35,7 +35,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 PART_MODEL = ROOT / "runs/detect/detector_results_17/car_parts_635/weights/best.pt"
-DAMAGE_MODEL = ROOT / "damage_results/damage_seg/weights/best.pt"
+DAMAGE_MODEL = ROOT / "damage_results/damage_seg/weights/car_damage_HF.pt"
 # OPTIONAL second damage model (e.g. the one trained on 26k images, one class "damage").
 # Used automatically if damage_26/best_26k.pt exists next to this file. Other path: set DAMAGE_MODEL_2=C:\path\best.pt
 _default_m2 = ROOT / "damage_26" / "best_26k.pt"            # your 26k-image model, next to this file
@@ -73,8 +73,11 @@ WEAK_OVERLAP = 0.2         # below MIN_OVERLAP but >= this: still assigned to th
 IMG_EXT = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 VIDEO_EXT = {".mp4", ".mov", ".avi", ".mkv", ".m4v", ".webm"}
 SEV_RANK = {"none": 0, "minor": 1, "moderate": 2, "severe": 3}
-MAX_VIDEO_IMAGES = 60      # a video saves at most this many annotated frames (only frames with damage)
-VIDEO_SAVE_EVERY = 4       # ...plus every Nth damage frame; a frame showing a NEW damaged part is always saved
+# ---- video settings (change with environment variables, e.g.  set VIDEO_SAVE_EVERY=1)
+VIDEO_FPS = float(os.environ.get("VIDEO_FPS", 3))               # frames analysed per second of video
+BLUR_MIN = float(os.environ.get("BLUR_MIN", 40))                # frames sharper than this are analysed; blurrier ones are skipped (0 = skip nothing)
+MAX_VIDEO_IMAGES = int(os.environ.get("MAX_VIDEO_IMAGES", 60))  # a video saves at most this many annotated images (only frames with damage)
+VIDEO_SAVE_EVERY = int(os.environ.get("VIDEO_SAVE_EVERY", 4))   # save every Nth damage frame (1 = every damage frame); a frame showing a NEW damaged part is always saved
 
 # BGR colours
 SEV_COLOUR = {"minor": (0, 215, 255), "moderate": (0, 140, 255), "severe": (0, 0, 255)}
@@ -98,8 +101,11 @@ def blur_score(img):
     return cv2.Laplacian(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), cv2.CV_64F).var()
 
 
-def load_frames(path, fps_sample=3, blur_min=40.0):
+def load_frames(path, fps_sample=None, blur_min=None, stats=None):
+    """Yields (name, image). For a video, fills `stats` (if given) with how many frames were read / analysed / skipped."""
     import cv2
+    fps_sample = VIDEO_FPS if fps_sample is None else fps_sample
+    blur_min = BLUR_MIN if blur_min is None else blur_min
     path = Path(path)
     if path.is_dir():
         for p in sorted(path.iterdir()):
@@ -115,14 +121,24 @@ def load_frames(path, fps_sample=3, blur_min=40.0):
         cap = cv2.VideoCapture(str(path))
         fps = cap.get(cv2.CAP_PROP_FPS) or 30
         step = max(1, int(round(fps / fps_sample)))
+        if stats is not None:
+            stats.update({"video_fps": round(float(fps), 1), "analysed_every_n_frames": step,
+                          "frames_in_video": 0, "frames_picked": 0, "skipped_too_blurry": 0})
         i = 0
         while True:
             ok, frame = cap.read()
             if not ok:
                 break
-            if i % step == 0 and blur_score(frame) >= blur_min:
-                yield f"frame_{i:06d}", frame
+            if i % step == 0:
+                if stats is not None:
+                    stats["frames_picked"] += 1
+                if blur_score(frame) >= blur_min:
+                    yield f"frame_{i:06d}", frame
+                elif stats is not None:
+                    stats["skipped_too_blurry"] += 1
             i += 1
+        if stats is not None:
+            stats["frames_in_video"] = i
         cap.release()
 
 
@@ -423,8 +439,10 @@ def frame_damage_list(results):
 
 
 def assess_path(input_path, models, mode="auto", vehicle=None, min_frames=0,
-                images_out=None, show_all_parts=False, damage_conf=None):
+                images_out=None, show_all_parts=False, damage_conf=None, video_fps=None, save_all_frames=False):
     """Run the whole pipeline on a video, a photo, or a folder of photos.
+    video_fps: frames analysed per second of video (None = VIDEO_FPS, 3). A value >= the video's own frame rate
+    analyses EVERY frame. save_all_frames: save an annotated image for every frame that shows damage.
     Returns (result_dict, number_of_annotated_images_saved). Raises FileNotFoundError / ValueError."""
     import cv2
     inp = Path(input_path)
@@ -443,7 +461,10 @@ def assess_path(input_path, models, mode="auto", vehicle=None, min_frames=0,
 
     frames, unmatched_by_frame, per_image = [], {}, []
     shown_parts, damage_frames_seen = set(), 0
-    for name, img in load_frames(inp):
+    sampling = {}
+    save_every = 1 if save_all_frames else max(1, VIDEO_SAVE_EVERY)
+    max_images = 100000 if save_all_frames else MAX_VIDEO_IMAGES
+    for name, img in load_frames(inp, fps_sample=video_fps or None, stats=sampling):
         results, unassigned = analyse_frame(img, part_model, dmg_model, damage_conf, extra_model)
         has_damage = any(r["damaged"] for r in results) or bool(unassigned)
         annotated_name = None
@@ -451,7 +472,7 @@ def assess_path(input_path, models, mode="auto", vehicle=None, min_frames=0,
         if is_video and has_damage:
             damage_frames_seen += 1
             new_part = any(r["damaged"] and r["part"] not in shown_parts for r in results)
-            save_it = saved < MAX_VIDEO_IMAGES and (new_part or damage_frames_seen % VIDEO_SAVE_EVERY == 1)
+            save_it = saved < max_images and (new_part or (damage_frames_seen - 1) % save_every == 0)
         if out_dir and save_it:
             shown_parts.update(r["part"] for r in results if r["damaged"])
             annotated_name = f"{Path(name).stem}_assessed.jpg"
@@ -476,6 +497,7 @@ def assess_path(input_path, models, mode="auto", vehicle=None, min_frames=0,
         agg, seen = aggregate(frames)
         damaged = build_entries(agg, seen, min_frames)
         out = {"mode": "claim", "vehicle": vehicle, "frames_analysed": len(frames),
+               "video_frame_sampling": sampling or None,
                "damaged_parts": damaged, "severity_counts": severity_counts(damaged),
                "confirmed_parts": sum(1 for d in damaged if d["confidence"] == "confirmed"),
                "possible_parts": sum(1 for d in damaged if d["confidence"] == "possible"),

@@ -1,3 +1,16 @@
+"""
+Train PatchCore for all 17 car parts (CPU).
+
+  python train_all_patchcore_17.py                       all 17 parts
+  python train_all_patchcore_17.py --only wheel          one part (good for a first test and timing)
+  python train_all_patchcore_17.py --only wheel hood     several parts
+  python train_all_patchcore_17.py --data my_split_folder --results my_results_folder
+
+A part that already has a saved checkpoint (*.ckpt) in the results folder is SKIPPED, so if the run stops
+you can start it again and it carries on. Use --retrain to train every selected part again.
+"""
+import argparse
+import sys
 from pathlib import Path
 import traceback
 
@@ -37,9 +50,17 @@ PARTS = [
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 
-DATA_ROOT = PROJECT_ROOT / "patchcore_data_17_split"
+_ap = argparse.ArgumentParser(description="Train PatchCore for the 17 car parts.")
+_ap.add_argument("--data", default="patchcore_data_17_split", help="folder made by make_patchcore_split.py")
+_ap.add_argument("--results", default="patchcore_results_17_v2", help="new folder for the trained models")
+_ap.add_argument("--only", nargs="+", metavar="PART", help="train only these parts")
+_ap.add_argument("--retrain", action="store_true", help="also retrain parts that already have a checkpoint")
+ARGS = _ap.parse_args()
 
-RESULTS_ROOT = PROJECT_ROOT / "patchcore_results_17"
+DATA_ROOT = (PROJECT_ROOT / ARGS.data).resolve()
+
+# A NEW results folder by default, so the earlier results in patchcore_results_17 are never overwritten.
+RESULTS_ROOT = (PROJECT_ROOT / ARGS.results).resolve()
 
 # Never overwrite the existing production checkpoints.
 OLD_MODELS_ROOT = PROJECT_ROOT / "patchcore_models_17"
@@ -226,14 +247,15 @@ def train_part(part_name):
 # ============================================================
 
 
-# ============================================================
-# RESUME TRAINING FROM SIDE_MIRROR
-# ============================================================
+def already_trained(part_name):
+    """True if this part already has a saved checkpoint in the results folder."""
+    return any((RESULTS_ROOT / part_name).rglob("*.ckpt"))
+
 
 def main():
 
     print("=" * 70)
-    print("PATCHCORE TRAINING - RESUMING FROM SIDE_MIRROR")
+    print("PATCHCORE TRAINING - ALL 17 PARTS")
     print("=" * 70)
 
     print(f"Dataset: {DATA_ROOT}")
@@ -250,29 +272,37 @@ def main():
     # Do not overwrite or delete existing results.
     RESULTS_ROOT.mkdir(parents=True, exist_ok=True)
 
-    # Only the four remaining parts
-    REMAINING_PARTS = [
-        "side_mirror",
-        "windshield_front",
-        "windshield_back",
-        "license_plate",
-    ]
+    # All 17 parts, or only the ones given with --only
+    if ARGS.only:
+        unknown = [p for p in ARGS.only if p not in PARTS]
+        if unknown:
+            raise ValueError(f"Unknown part name(s): {unknown}. Valid names: {PARTS}")
+        REMAINING_PARTS = list(ARGS.only)
+    else:
+        REMAINING_PARTS = list(PARTS)
 
     successful = []
     failed = []
+    skipped = []
 
-    print("\nRemaining parts:")
+    print("\nParts to train:")
     for i, part in enumerate(REMAINING_PARTS, start=1):
-        print(f"{i}. {part}")
+        done = "  (already trained: will be skipped)" if (not ARGS.retrain and already_trained(part)) else ""
+        print(f"{i}. {part}{done}")
 
     # Train remaining parts sequentially
     for index, part in enumerate(REMAINING_PARTS, start=1):
 
         print("\n" + "=" * 70)
         print(
-            f"RESUMING PART {index}/{len(REMAINING_PARTS)}: {part}"
+            f"PART {index}/{len(REMAINING_PARTS)}: {part}"
         )
         print("=" * 70)
+
+        if not ARGS.retrain and already_trained(part):
+            print(f"Already has a checkpoint in {RESULTS_ROOT / part}: skipped (use --retrain to train again).")
+            skipped.append(part)
+            continue
 
         try:
 
@@ -295,7 +325,7 @@ def main():
 
     # Final report
     print("\n" + "=" * 70)
-    print("PATCHCORE RESUME TRAINING SUMMARY")
+    print("PATCHCORE TRAINING SUMMARY")
     print("=" * 70)
 
     print(
@@ -303,6 +333,7 @@ def main():
         f"{len(successful)}/{len(REMAINING_PARTS)}"
     )
 
+    print(f"Skipped (already trained): {len(skipped)}")
     print(f"Failed: {len(failed)}")
 
     if successful:
@@ -318,11 +349,11 @@ def main():
             print("[FAILED]", part)
             print("Reason:", error)
 
-    print("\nExisting and new results are stored at:")
+    print("\nResults are stored at:")
     print(RESULTS_ROOT)
 
     if not failed:
-        print("\nALL FOUR REMAINING PARTS COMPLETED SUCCESSFULLY.")
+        print("\nALL SELECTED PARTS ARE DONE.")
 
     print("=" * 70)
 
