@@ -432,7 +432,7 @@ accept="image/jpeg,image/png,image/webp,image/bmp">
 <div id="videoOpts">
 <label>Video: frames analysed per second (0 = default 3; 30 = about every frame, slower)</label>
 <input name="video_fps" type="number" step="1" min="0" max="120" value="0">
-<label><input type="checkbox" name="save_all_frames" value="true">
+<label><input type="checkbox" name="save_all_frames" value="true" checked>
 Save an annotated image for every frame that shows damage</label>
 </div>
 
@@ -565,13 +565,17 @@ document.getElementById('form').addEventListener('submit',async e=>{
         Severe: ${counts.severe||0}</p>
         <div class="cards">${parts.map(partCard).join('')}</div></section>`;
 
+      html+='<section class="panel"><h2>Missing-part check</h2>';
       if(r.suspected_missing_parts?.length){
-        html+='<section class="panel"><h2>Suspected missing parts</h2><p>Confirm these manually.</p>';
+        html+='<p>These parts were never seen, although the parts next to them were. Please confirm each one on site.</p>';
         r.suspected_missing_parts.forEach(p=>{
-          html+=`<p>${esc(p.part)} — ${esc(p.status)}</p>`;
+          const near=Object.entries(p.seen_next_to_it||{}).map(([k,v])=>nice(k)+' ('+v+')').join(', ');
+          html+=`<p><b>${esc(nice(p.part))}</b> &mdash; ${esc(p.confidence||'possible')}${near?` <span class="muted">(next to it seen: ${esc(near)})</span>`:''}</p>`;
         });
-        html+='</section>';
+      }else{
+        html+='<p>No missing part suspected.</p>';
       }
+      html+=`<p class="muted">${esc(r.missing_part_check||'')} The part detector finds only about half of the parts, so this is a hint, not proof.</p></section>`;
     }else{
       html+=`<section class="panel"><h2>Batch summary</h2>
         <p>${r.images_with_damage} of ${r.images_analysed}

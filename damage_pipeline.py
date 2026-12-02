@@ -76,23 +76,35 @@ SEV_RANK = {"none": 0, "minor": 1, "moderate": 2, "severe": 3}
 # ---- video settings (change with environment variables, e.g.  set VIDEO_SAVE_EVERY=1)
 VIDEO_FPS = float(os.environ.get("VIDEO_FPS", 3))               # frames analysed per second of video
 BLUR_MIN = float(os.environ.get("BLUR_MIN", 40))                # frames sharper than this are analysed; blurrier ones are skipped (0 = skip nothing)
-MAX_VIDEO_IMAGES = int(os.environ.get("MAX_VIDEO_IMAGES", 60))  # a video saves at most this many annotated images (only frames with damage)
-VIDEO_SAVE_EVERY = int(os.environ.get("VIDEO_SAVE_EVERY", 4))   # save every Nth damage frame (1 = every damage frame); a frame showing a NEW damaged part is always saved
+MAX_VIDEO_IMAGES = int(os.environ.get("MAX_VIDEO_IMAGES", 300))  # a video saves at most this many annotated images (only frames with damage)
+VIDEO_SAVE_EVERY = int(os.environ.get("VIDEO_SAVE_EVERY", 1))   # save every Nth damage frame (1 = every damage frame); a frame showing a NEW damaged part is always saved
 
 # BGR colours
 SEV_COLOUR = {"minor": (0, 215, 255), "moderate": (0, 140, 255), "severe": (0, 0, 255)}
 UNASSIGNED_COLOUR = (255, 0, 200)
 OK_COLOUR = (0, 200, 0)
 
-# Missing-part rule (CLAIM mode only): if the anchor parts are seen in at least N frames but the
-# target never is, flag it as "suspected missing". Detector recall is only ~50%, and small parts like
-# mirrors are often not visible from the anchor frames, so the numbers are deliberately strict.
-MISSING_RULES = {            # target: (anchor parts, minimum frames showing the anchors)
-    "side_mirror": (["front_door", "rear_door"], 6),
-    "headlight": (["front_bumper", "hood"], 4),
-    "taillight": (["rear_bumper", "trunk_lid"], 4),
+# Missing-part check (CLAIM mode only = one video, or several photos of the SAME car).
+# A part is "suspected missing" when it is NEVER detected but its neighbouring parts (anchors) are seen in enough frames.
+# target: (anchor parts next to it, anchor frames needed when there are many frames)
+# The number of frames needed is scaled down automatically for a handful of photos (see find_missing).
+# The part detector only finds about half of the parts, so every result is "check on site", never a conclusion.
+MISSING_RULES = {
+    "front_bumper": (["headlight", "hood", "front_fender", "license_plate"], 6),
+    "rear_bumper": (["taillight", "trunk_lid", "quarter_panel", "license_plate"], 6),
+    "hood": (["front_fender", "windshield_front", "headlight"], 6),
+    "trunk_lid": (["taillight", "quarter_panel", "windshield_back", "rear_window"], 6),
+    "headlight": (["front_bumper", "hood", "front_fender"], 4),
+    "taillight": (["rear_bumper", "trunk_lid", "quarter_panel"], 4),
+    "side_mirror": (["front_door", "rear_door", "front_window"], 6),
     "license_plate": (["front_bumper", "rear_bumper"], 6),
+    "front_fender": (["front_door", "hood", "front_bumper", "wheel"], 6),
+    "quarter_panel": (["rear_door", "rear_bumper", "taillight", "rear_window"], 6),
+    "front_door": (["front_fender", "rear_door", "front_window"], 6),
+    "rear_door": (["front_door", "quarter_panel", "rear_window"], 6),
+    "wheel": (["front_fender", "front_door", "rear_door", "quarter_panel"], 6),
 }
+MIN_FRAMES_FOR_MISSING_CHECK = 3     # with fewer photos the check is not reliable and is not run
 
 
 # ----------------------------------------------------------------- frames
@@ -367,13 +379,24 @@ def build_entries(agg, seen, min_frames, include_possible=True):
     return damaged
 
 
-def find_missing(seen):
+def find_missing(seen, n_frames=None):
+    """Parts that were never detected although the parts next to them were seen often enough.
+    The frames needed are min(rule value, max(2, 30% of all frames)), so a few photos can still trigger it.
+    A rule with 3 or more neighbours also needs at least 2 different neighbours to be seen.
+    confidence 'likely' = anchors seen at least twice as often as needed, otherwise 'possible'."""
+    n_frames = n_frames if n_frames is not None else max(seen.values(), default=0)
     missing = []
-    for target, (anchors, min_anchor_frames) in MISSING_RULES.items():
+    for target, (anchors, base_need) in MISSING_RULES.items():
+        need = min(base_need, max(2, math.ceil(0.3 * n_frames)))
         anchor_frames = sum(seen[x] for x in anchors)
-        if seen[target] == 0 and anchor_frames >= min_anchor_frames:
+        distinct = sum(1 for x in anchors if seen[x])
+        # with 3+ neighbours, at least 2 different ones must be seen (one neighbour alone is too weak a hint)
+        if seen[target] == 0 and anchor_frames >= need and distinct >= (2 if len(anchors) >= 3 else 1):
             missing.append({"part": target, "status": "suspected_missing - surveyor must confirm",
-                            "anchor_frames": anchor_frames})
+                            "confidence": "likely" if anchor_frames >= 2 * need else "possible",
+                            "anchor_frames": anchor_frames,
+                            "seen_next_to_it": {x: seen[x] for x in anchors if seen[x]}})
+    missing.sort(key=lambda m: (m["confidence"] != "likely", -m["anchor_frames"]))
     return missing
 
 
@@ -501,8 +524,11 @@ def assess_path(input_path, models, mode="auto", vehicle=None, min_frames=0,
                "damaged_parts": damaged, "severity_counts": severity_counts(damaged),
                "confirmed_parts": sum(1 for d in damaged if d["confidence"] == "confirmed"),
                "possible_parts": sum(1 for d in damaged if d["confidence"] == "possible"),
-               "suspected_missing_parts": find_missing(seen),
-               "missing_part_check": "ran (valid because all frames are one car)",
+               "suspected_missing_parts": (find_missing(seen, len(frames))
+                                           if len(frames) >= MIN_FRAMES_FOR_MISSING_CHECK else []),
+               "missing_part_check": ("ran (valid because all frames are one car)"
+                                      if len(frames) >= MIN_FRAMES_FOR_MISSING_CHECK else
+                                      f"not run: needs at least {MIN_FRAMES_FOR_MISSING_CHECK} photos/frames of the car"),
                "damage_regions_not_matched_to_a_part": unmatched_by_frame,
                "per_image": per_image,
                "needs_surveyor_review": True}
@@ -567,7 +593,7 @@ def main():
         print(f"\nCar ({out['frames_analysed']} frame(s)):")
         print_parts(out["damaged_parts"])
         for m in out["suspected_missing_parts"]:
-            print(f"  SUSPECTED MISSING: {m['part']} (confirm on site)")
+            print(f"  SUSPECTED MISSING ({m['confidence']}): {m['part']} (confirm on site)")
         c = out["severity_counts"]
         print(f"\nSeverity: {c['severe']} severe, {c['moderate']} moderate, {c['minor']} minor")
     else:
