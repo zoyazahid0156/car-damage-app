@@ -162,8 +162,6 @@ async def inspect(
     min_frames: int = Form(0),
     show_all_parts: bool = Form(False),
     damage_conf: float = Form(0.15),
-    video_fps: float = Form(0),
-    save_all_frames: bool = Form(False),
 ):
     models = getattr(app.state, "models", None)
 
@@ -183,9 +181,6 @@ async def inspect(
 
     if not 0.02 <= damage_conf <= 0.9:
         raise HTTPException(status_code=400, detail="damage_conf must be between 0.02 and 0.9.")
-
-    if not 0 <= video_fps <= 120:
-        raise HTTPException(status_code=400, detail="video_fps must be between 0 and 120.")
 
     if min_frames < 0:
         raise HTTPException(
@@ -306,8 +301,6 @@ async def inspect(
                 str(output_dir),
                 show_all_parts,
                 damage_conf,
-                video_fps if video_fps > 0 else None,
-                save_all_frames,
             )
         except (FileNotFoundError, ValueError) as exc:
             raise HTTPException(
@@ -429,13 +422,6 @@ accept="image/jpeg,image/png,image/webp,image/bmp">
 <label>Damage sensitivity (lower finds more damage, more false alarms)</label>
 <input name="damage_conf" type="number" step="0.01" min="0.02" max="0.9" value="0.15">
 
-<div id="videoOpts">
-<label>Video: frames analysed per second (0 = default 3; 30 = about every frame, slower)</label>
-<input name="video_fps" type="number" step="1" min="0" max="120" value="0">
-<label><input type="checkbox" name="save_all_frames" value="true" checked>
-Save an annotated image for every frame that shows damage</label>
-</div>
-
 <label><input type="checkbox" name="show_all_parts" value="true">
 Also show detected undamaged parts</label>
 
@@ -529,8 +515,6 @@ document.getElementById('form').addEventListener('submit',async e=>{
     fd.append(key,e.currentTarget.elements[key].value);
   }
   fd.append('damage_conf',e.currentTarget.elements.damage_conf.value||'0.15');
-  fd.append('video_fps',e.currentTarget.elements.video_fps.value||'0');
-  fd.append('save_all_frames',e.currentTarget.elements.save_all_frames.checked?'true':'false');
   fd.append('show_all_parts',
     e.currentTarget.elements.show_all_parts.checked?'true':'false');
 
@@ -559,23 +543,18 @@ document.getElementById('form').addEventListener('submit',async e=>{
       html+=`<section class="panel"><h2>Summary</h2>
         <p>Damaged part types: ${parts.length}
         (${r.confirmed_parts??parts.length} confirmed, ${r.possible_parts??0} possible)</p>
-        ${r.video_frame_sampling?`<p class="muted">Video: ${r.video_frame_sampling.frames_in_video} frames, analysed ${r.frames_analysed} (every ${r.video_frame_sampling.analysed_every_n_frames}th frame; ${r.video_frame_sampling.skipped_too_blurry} skipped as too blurry). Annotated images are saved only for frames that show damage.</p>`:`<p class="muted">Photos analysed: ${r.frames_analysed}</p>`}
         <p>Minor: ${counts.minor||0} |
         Moderate: ${counts.moderate||0} |
         Severe: ${counts.severe||0}</p>
         <div class="cards">${parts.map(partCard).join('')}</div></section>`;
 
-      html+='<section class="panel"><h2>Missing-part check</h2>';
       if(r.suspected_missing_parts?.length){
-        html+='<p>These parts were never seen, although the parts next to them were. Please confirm each one on site.</p>';
+        html+='<section class="panel"><h2>Suspected missing parts</h2><p>Confirm these manually.</p>';
         r.suspected_missing_parts.forEach(p=>{
-          const near=Object.entries(p.seen_next_to_it||{}).map(([k,v])=>nice(k)+' ('+v+')').join(', ');
-          html+=`<p><b>${esc(nice(p.part))}</b> &mdash; ${esc(p.confidence||'possible')}${near?` <span class="muted">(next to it seen: ${esc(near)})</span>`:''}</p>`;
+          html+=`<p>${esc(p.part)} — ${esc(p.status)}</p>`;
         });
-      }else{
-        html+='<p>No missing part suspected.</p>';
+        html+='</section>';
       }
-      html+=`<p class="muted">${esc(r.missing_part_check||'')} The part detector finds only about half of the parts, so this is a hint, not proof.</p></section>`;
     }else{
       html+=`<section class="panel"><h2>Batch summary</h2>
         <p>${r.images_with_damage} of ${r.images_analysed}
