@@ -75,7 +75,7 @@ VIDEO_EXT = {".mp4", ".mov", ".avi", ".mkv", ".m4v", ".webm"}
 SEV_RANK = {"none": 0, "minor": 1, "moderate": 2, "severe": 3}
 # ---- video settings (change with environment variables, e.g.  set VIDEO_SAVE_EVERY=1)
 MAX_FRAME_SIDE = int(os.environ.get("MAX_FRAME_SIDE", 1280))    # bigger frames/photos are shrunk to this longest side first (saves memory and time; 0 = never shrink)
-VIDEO_FPS = float(os.environ.get("VIDEO_FPS", 3))               # frames analysed per second of video
+VIDEO_FPS = float(os.environ.get("VIDEO_FPS", 2))               # frames analysed per second of video
 BLUR_MIN = float(os.environ.get("BLUR_MIN", 40))                # frames sharper than this are analysed; blurrier ones are skipped (0 = skip nothing)
 MAX_VIDEO_IMAGES = int(os.environ.get("MAX_VIDEO_IMAGES", 300))  # a video saves at most this many annotated images (only frames with damage)
 VIDEO_SAVE_EVERY = int(os.environ.get("VIDEO_SAVE_EVERY", 1))   # save every Nth damage frame (1 = every damage frame); a frame showing a NEW damaged part is always saved
