@@ -602,7 +602,8 @@ document.getElementById('form').addEventListener('submit',async e=>{
         html+='<p>These parts were never seen, although the parts next to them were. Please confirm each one on site.</p>';
         r.suspected_missing_parts.forEach(p=>{
           const near=Object.entries(p.seen_next_to_it||{}).map(([k,v])=>nice(k)+' ('+v+')').join(', ');
-          html+=`<p><b>${esc(nice(p.part))}</b> &mdash; ${esc(p.confidence||'possible')}${near?` <span class="muted">(next to it seen: ${esc(near)})</span>`:''}</p>`;
+          const cnt=p.expected_on_car?` &mdash; ${esc(p.missing_count)} missing (found ${esc(p.found)} of ${esc(p.expected_on_car)}${p.where?': '+esc(p.where.join(', ')):''})`:'';
+          html+=`<p><b>${esc(nice(p.part))}</b>${cnt} &mdash; ${esc(p.confidence||'possible')}${near?` <span class="muted">(next to it seen: ${esc(near)})</span>`:''}</p>`;
         });
       }else{
         html+='<p>No missing part suspected.</p>';
