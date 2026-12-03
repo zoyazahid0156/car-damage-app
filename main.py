@@ -1,6 +1,8 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
 import base64
+import hashlib
+import hmac
 import json
 import os
 import secrets
@@ -57,10 +59,20 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+def _auth_cookie():
+    """Value of the login cookie: derived from the password, so it cannot be guessed without it."""
+    return hmac.new(APP_PASSWORD.encode(), b"car-damage-login", hashlib.sha256).hexdigest()
+
+
 @app.middleware("http")
 async def require_login(request, call_next):
-    """If APP_PASSWORD is set, every page, API call and image needs that login (the browser shows a login box)."""
+    """If APP_PASSWORD is set, every page, API call and image needs the login.
+    The browser asks for the password ONCE; after that a cookie keeps you signed in (so the price search
+    and the analysis never trigger the login box again)."""
     if not APP_PASSWORD:
+        return await call_next(request)
+    cookie = request.cookies.get("cd_auth", "")
+    if cookie and secrets.compare_digest(cookie, _auth_cookie()):
         return await call_next(request)
     header = request.headers.get("authorization", "")
     if header.lower().startswith("basic "):
@@ -68,9 +80,17 @@ async def require_login(request, call_next):
             user, _, password = base64.b64decode(header[6:]).decode("utf-8").partition(":")
             if (secrets.compare_digest(user.encode(), APP_USER.encode())
                     and secrets.compare_digest(password.encode(), APP_PASSWORD.encode())):
-                return await call_next(request)
+                response = await call_next(request)
+                response.set_cookie("cd_auth", _auth_cookie(), max_age=60 * 60 * 24 * 7, httponly=True,
+                                    samesite="lax", secure=request.url.scheme == "https"
+                                    or request.headers.get("x-forwarded-proto") == "https")
+                return response
         except Exception:
             pass
+    if request.url.path in ("/prices", "/inspect") or request.url.path.startswith("/inspect/"):
+        # a background request from the page: no login box, just a clear message
+        return Response('{"detail":"Your login expired. Reload the page and sign in once."}', status_code=401,
+                        media_type="application/json")
     return Response("Login required", status_code=401,
                     headers={"WWW-Authenticate": 'Basic realm="Car damage assessment"'})
 
@@ -119,9 +139,10 @@ def prices(
     except ps.TimeoutException as ex:
         print("PakWheels timeout:", getattr(ex, "msg", ex))
         raise HTTPException(504, "PakWheels took too long to respond. " + str(getattr(ex, "msg", "") or "")[:200])
-    except ps.WebDriverException:
+    except ps.WebDriverException as ex:
         print(traceback.format_exc())
-        raise HTTPException(502, "Browser error while searching PakWheels (is Chrome installed?).")
+        reason = " ".join(str(getattr(ex, "msg", "") or ex).split())[:300]
+        raise HTTPException(502, "Browser error while searching PakWheels: " + reason)
     finally:
         ps.BROWSER_SLOTS.release()
 
