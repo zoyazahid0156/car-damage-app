@@ -35,7 +35,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 PART_MODEL = ROOT / "runs/detect/detector_results_17/car_parts_635/weights/best.pt"
-DAMAGE_MODEL = ROOT / "damage_results/damage_seg/weights/best.pt"
+DAMAGE_MODEL = ROOT / "damage_results/damage_seg/weights/car_damage_HF.pt"
 # OPTIONAL second damage model (e.g. the one trained on 26k images, one class "damage").
 # Used automatically if damage_26/best_26k.pt exists next to this file. Other path: set DAMAGE_MODEL_2=C:\path\best.pt
 _default_m2 = ROOT / "damage_26" / "best_26k.pt"            # your 26k-image model, next to this file
@@ -392,23 +392,144 @@ def build_entries(agg, seen, min_frames, include_possible=True):
     return damaged
 
 
-def find_missing(seen, n_frames=None):
+# Parts that exist TWICE on a car (two mirrors, two headlights, two taillights, a plate at the front AND the back).
+# For these the check counts how many were found: one found + one not found = one missing.
+PAIR_TARGETS = {"side_mirror", "headlight", "taillight", "license_plate"}
+PAIR_ANCHORS = {   # target: (neighbouring parts, frames needed when there are many frames)
+    "side_mirror": (["front_door", "rear_door", "front_window", "rear_window"], 6),
+    "headlight": (["front_bumper", "hood", "front_fender", "windshield_front"], 4),
+    "taillight": (["rear_bumper", "trunk_lid", "quarter_panel", "windshield_back"], 4),
+}
+FRONT_PARTS = ["front_bumper", "hood", "headlight", "windshield_front", "front_fender"]
+REAR_PARTS = ["rear_bumper", "trunk_lid", "taillight", "windshield_back", "quarter_panel"]
+FRONT_REAR_PAIRS = [("front_door", "rear_door"), ("front_window", "rear_window"), ("front_fender", "quarter_panel"),
+                    ("headlight", "taillight"), ("front_bumper", "rear_bumper"),
+                    ("front_bumper", "front_door"), ("front_fender", "front_door"), ("hood", "front_door"),
+                    ("rear_door", "quarter_panel"), ("rear_door", "rear_bumper"), ("quarter_panel", "rear_bumper")]
+STATUS = "suspected_missing - surveyor must confirm"
+
+
+def _cx(r):
+    b = r["box"]
+    return (b[0] + b[2]) / 2.0
+
+
+def _cy(r):
+    b = r["box"]
+    return (b[1] + b[3]) / 2.0
+
+
+def frame_side(results):
+    """Which side of the car a frame shows: if the front parts are LEFT of the rear parts in the picture,
+    we look at the car's left side; if they are on the right, at its right side. None = cannot tell."""
+    by = defaultdict(list)
+    for r in results:
+        by[r["part"]].append(_cx(r))
+    for front, rear in FRONT_REAR_PAIRS:
+        if front in by and rear in by:
+            fx, rx = sum(by[front]) / len(by[front]), sum(by[rear]) / len(by[rear])
+            if abs(fx - rx) >= 20:
+                return "left side" if fx < rx else "right side"
+    return None
+
+
+def _entry(part, found, missing, where, confidence, anchor_frames, seen, anchors):
+    return {"part": part, "expected_on_car": 2, "found": found, "missing_count": missing, "where": where,
+            "status": STATUS, "confidence": confidence, "anchor_frames": anchor_frames,
+            "seen_next_to_it": {x: seen[x] for x in anchors if seen[x]}}
+
+
+def find_missing_pairs(frames, seen, n_frames):
+    """Mirrors, headlights, taillights (2 each) and license plates (front + back)."""
+    out = []
+    side_of = [(results, frame_side(results)) for _name, results in frames]
+    need_side = 2 if n_frames >= 6 else 1
+    for target, (anchors, base_need) in PAIR_ANCHORS.items():
+        need = min(base_need, max(2, math.ceil(0.3 * n_frames)))
+        anchor_frames = sum(seen[x] for x in anchors)
+        distinct = sum(1 for x in anchors if seen[x])
+        counts = [sum(1 for r in res if r["part"] == target) for res, _s in side_of]
+        sides_seen = {sd for (res, sd), c in zip(side_of, counts) if c and sd}
+        found = max(max(counts, default=0), len(sides_seen))
+        if found >= 2:
+            continue                                         # both are there
+        side_frames = defaultdict(int)
+        for res, sd in side_of:
+            if sd and any(r["part"] in anchors for r in res):
+                side_frames[sd] += 1
+        candidates = [sd for sd in ("left side", "right side") if side_frames[sd] >= need_side and sd not in sides_seen]
+        ok = anchor_frames >= need and distinct >= 2
+        if found == 0:
+            if not ok:
+                continue
+            missing = 1 if len(candidates) == 1 else 2
+            conf = "likely" if anchor_frames >= 2 * need else "possible"
+            out.append(_entry(target, 0, missing, candidates if len(candidates) == 1 else ["both"], conf, anchor_frames, seen, anchors))
+        elif candidates:                                     # one was found, the other side was seen but shows none
+            conf = "likely" if max(side_frames[c] for c in candidates) >= 2 * need_side + 2 else "possible"
+            where = candidates if len(candidates) == 1 else ["one of the two sides (left/right)"]
+            out.append(_entry(target, 1, 1, where, conf, anchor_frames, seen, anchors))
+
+    # license plates: one at the FRONT and one at the BACK
+    front_seen = rear_seen = False
+    front_frames = rear_frames = 0
+    for res, _sd in side_of:
+        names = {r["part"] for r in res}
+        fa, ra = any(x in names for x in FRONT_PARTS), any(x in names for x in REAR_PARTS)
+        if fa and not ra:
+            front_frames += 1
+        elif ra and not fa:
+            rear_frames += 1
+        for pl in (r for r in res if r["part"] == "license_plate"):
+            end = None
+            if fa and not ra:
+                end = "front"
+            elif ra and not fa:
+                end = "rear"
+            elif fa and ra:
+                ds = {}
+                for r in res:
+                    if r["part"] in ("front_bumper", "rear_bumper"):
+                        d = (_cx(r) - _cx(pl)) ** 2 + (_cy(r) - _cy(pl)) ** 2
+                        ds[r["part"]] = min(d, ds.get(r["part"], d))
+                if ds:
+                    end = "front" if min(ds, key=ds.get) == "front_bumper" else "rear"
+            front_seen |= end == "front"
+            rear_seen |= end == "rear"
+    need = min(4, max(2, math.ceil(0.3 * n_frames)))
+    lost = [(e, n) for e, seen_it, n in (("front", front_seen, front_frames), ("rear", rear_seen, rear_frames))
+            if not seen_it and n >= need]
+    if lost:
+        found = int(front_seen) + int(rear_seen)
+        conf = "likely" if all(n >= 2 * need for _e, n in lost) else "possible"
+        out.append(_entry("license_plate", found, len(lost), [e + " plate" for e, _n in lost], conf,
+                          sum(n for _e, n in lost), seen, FRONT_PARTS + REAR_PARTS))
+    return out
+
+
+def find_missing(seen, n_frames=None, frames=None):
     """Parts that were never detected although the parts next to them were seen often enough.
     The frames needed are min(rule value, max(2, 30% of all frames)), so a few photos can still trigger it.
     A rule with 3 or more neighbours also needs at least 2 different neighbours to be seen.
-    confidence 'likely' = anchors seen at least twice as often as needed, otherwise 'possible'."""
+    confidence 'likely' = anchors seen at least twice as often as needed, otherwise 'possible'.
+    With frames given, parts that exist twice (mirrors, headlights, taillights, plates) are COUNTED:
+    one found and one not found = one missing."""
     n_frames = n_frames if n_frames is not None else max(seen.values(), default=0)
     missing = []
     for target, (anchors, base_need) in MISSING_RULES.items():
+        if frames is not None and target in PAIR_TARGETS:
+            continue
         need = min(base_need, max(2, math.ceil(0.3 * n_frames)))
         anchor_frames = sum(seen[x] for x in anchors)
         distinct = sum(1 for x in anchors if seen[x])
         # with 3+ neighbours, at least 2 different ones must be seen (one neighbour alone is too weak a hint)
         if seen[target] == 0 and anchor_frames >= need and distinct >= (2 if len(anchors) >= 3 else 1):
-            missing.append({"part": target, "status": "suspected_missing - surveyor must confirm",
+            missing.append({"part": target, "status": STATUS,
                             "confidence": "likely" if anchor_frames >= 2 * need else "possible",
                             "anchor_frames": anchor_frames,
                             "seen_next_to_it": {x: seen[x] for x in anchors if seen[x]}})
+    if frames is not None:
+        missing += find_missing_pairs(frames, seen, n_frames)
     missing.sort(key=lambda m: (m["confidence"] != "likely", -m["anchor_frames"]))
     return missing
 
@@ -523,7 +644,7 @@ def assess_path(input_path, models, mode="auto", vehicle=None, min_frames=0,
             cv2.imwrite(str(out_dir / annotated_name), draw(img, results, unassigned, show_all_parts))
             saved += 1
         # keep only light-weight data (no masks) for the combining step
-        frames.append((name, [{k: v for k, v in r.items() if k not in ("mask", "box")} for r in results]))
+        frames.append((name, [{k: v for k, v in r.items() if k != "mask"} for r in results]))
         if unassigned:
             unmatched_by_frame[name] = [{"damage_type": u["damage_type"], "conf": round(u["conf"], 2),
                                          "area_pct_of_image": u["area_pct_of_image"]} for u in unassigned]
@@ -545,7 +666,7 @@ def assess_path(input_path, models, mode="auto", vehicle=None, min_frames=0,
                "damaged_parts": damaged, "severity_counts": severity_counts(damaged),
                "confirmed_parts": sum(1 for d in damaged if d["confidence"] == "confirmed"),
                "possible_parts": sum(1 for d in damaged if d["confidence"] == "possible"),
-               "suspected_missing_parts": (find_missing(seen, len(frames))
+               "suspected_missing_parts": (find_missing(seen, len(frames), frames)
                                            if len(frames) >= MIN_FRAMES_FOR_MISSING_CHECK else []),
                "missing_part_check": ("ran (valid because all frames are one car)"
                                       if len(frames) >= MIN_FRAMES_FOR_MISSING_CHECK else
@@ -614,7 +735,8 @@ def main():
         print(f"\nCar ({out['frames_analysed']} frame(s)):")
         print_parts(out["damaged_parts"])
         for m in out["suspected_missing_parts"]:
-            print(f"  SUSPECTED MISSING ({m['confidence']}): {m['part']} (confirm on site)")
+            extra = f" - {m['missing_count']} missing, found {m['found']} of {m['expected_on_car']} ({', '.join(m['where'])})" if "missing_count" in m else ""
+            print(f"  SUSPECTED MISSING ({m['confidence']}): {m['part']}{extra} (confirm on site)")
         c = out["severity_counts"]
         print(f"\nSeverity: {c['severe']} severe, {c['moderate']} moderate, {c['minor']} minor")
     else:
