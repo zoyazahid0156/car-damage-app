@@ -134,6 +134,7 @@ def prices(
 
     if not ps.BROWSER_SLOTS.acquire(timeout=ps.QUEUE_TIMEOUT):
         raise HTTPException(503, "Server is busy, please try again shortly.")
+    ps.LAST_NOTE["text"] = ""
     try:
         items = ps.fetch_prices(cfg)
     except ps.TimeoutException as ex:
@@ -148,7 +149,8 @@ def prices(
 
     message = None
     if items is None:
-        items, message = [], "No listings found on PakWheels (or the page did not load)."
+        items, message = [], ("No listings found on PakWheels (or the page did not load). "
+                              + (ps.LAST_NOTE.get("text") or ""))
     elif not items:
         message = "Listings were found, but none were a complete part."
     return {"car": car, "part": part, "search": cfg["search"], "count": len(items),

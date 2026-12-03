@@ -45,13 +45,13 @@ log = logging.getLogger("parts_api")
 # ----------------------------- settings -----------------------------
 URL = "https://www.pakwheels.com/accessories-spare-parts/"
 HEADLESS = os.environ.get("HEADLESS", "1") != "0"  # HEADLESS=0 shows Chrome
-PAGE_LOAD_TIMEOUT = int(os.environ.get("PAGE_LOAD_TIMEOUT", 150))   # seconds to wait for PakWheels to load
-WAIT_SECONDS = int(os.environ.get("SCRAPE_WAIT", 120))             # seconds to wait for the search box / results
-SCROLLS = int(os.environ.get("SCRAPE_SCROLLS", 4))                # scrolls to load lazy results (was 5)
+PAGE_LOAD_TIMEOUT = int(os.environ.get("PAGE_LOAD_TIMEOUT", 40))   # seconds to wait for PakWheels to load
+WAIT_SECONDS = int(os.environ.get("SCRAPE_WAIT", 30))             # seconds to wait for the search box / results
+SCROLLS = int(os.environ.get("SCRAPE_SCROLLS", 3))                # scrolls to load lazy results (was 5)
 CACHE_TTL = float(os.environ.get("PRICE_CACHE_HOURS", 24)) * 3600 # same search again = instant, no browser
 _CACHE = {}                                                       # (search, phrase) -> (time, items)
 MAX_BROWSERS = 2          # Chrome windows running at the same time
-QUEUE_TIMEOUT = 130        # seconds a request waits for a free browser
+QUEUE_TIMEOUT = 90        # seconds a request waits for a free browser
 TEMP_PREFIX = "parts_prices_"
 STALE_AFTER_SECONDS = 3600
 
@@ -95,6 +95,7 @@ PART_PRESETS = {
 }
 
 BROWSER_SLOTS = threading.BoundedSemaphore(MAX_BROWSERS)
+LAST_NOTE = {"text": ""}      # what the browser saw when the last search found nothing
 SAFE_TEXT = re.compile(r"^[A-Za-z0-9 .\-/&+()]+$")
 
 
@@ -205,6 +206,12 @@ def search_part(driver, wait, cfg):
     try:
         wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, RESULT_CSS)))
     except TimeoutException:
+        # remember WHAT the browser saw after the search (a Cloudflare / block page looks different from a normal results page)
+        try:
+            LAST_NOTE["text"] = f"after the search the page title was {driver.title!r} at {driver.current_url[:120]}"
+        except Exception:
+            LAST_NOTE["text"] = "after the search the page did not show any results"
+        log.warning("no result blocks: %s", LAST_NOTE["text"])
         return None
     time.sleep(1)
 
