@@ -35,7 +35,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 PART_MODEL = ROOT / "runs/detect/detector_results_17/car_parts_635/weights/best.pt"
-DAMAGE_MODEL = ROOT / "damage_results/damage_seg/weights/best.pt"
+DAMAGE_MODEL = ROOT / "damage_results/damage_seg/weights/car_damage_HF.pt"
 # OPTIONAL second damage model (e.g. the one trained on 26k images, one class "damage").
 # Used automatically if damage_26/best_26k.pt exists next to this file. Other path: set DAMAGE_MODEL_2=C:\path\best.pt
 _default_m2 = ROOT / "damage_26" / "best_26k.pt"            # your 26k-image model, next to this file
@@ -439,6 +439,14 @@ def _entry(part, found, missing, where, confidence, anchor_frames, seen, anchors
             "seen_next_to_it": {x: seen[x] for x in anchors if seen[x]}}
 
 
+def _end_view(results):
+    """True for a frame that looks at the front or the rear of the car (both mirrors should be in view)."""
+    names = {r["part"] for r in results}
+    front = "front_bumper" in names and bool(names & {"hood", "windshield_front"})
+    rear = "rear_bumper" in names and bool(names & {"trunk_lid", "windshield_back"})
+    return front != rear
+
+
 def find_missing_pairs(frames, seen, n_frames):
     """Mirrors, headlights, taillights (2 each) and license plates (front + back)."""
     out = []
@@ -455,7 +463,8 @@ def find_missing_pairs(frames, seen, n_frames):
             continue                                         # both are there
         side_frames = defaultdict(int)
         for res, sd in side_of:
-            if sd and any(r["part"] in anchors for r in res):
+            end = {"headlight": "front_bumper", "taillight": "rear_bumper"}.get(target)   # the end must be in view
+            if sd and any(r["part"] in anchors for r in res) and (end is None or any(r["part"] == end for r in res)):
                 side_frames[sd] += 1
         candidates = [sd for sd in ("left side", "right side") if side_frames[sd] >= need_side and sd not in sides_seen]
         ok = anchor_frames >= need and distinct >= 2
@@ -469,6 +478,11 @@ def find_missing_pairs(frames, seen, n_frames):
             conf = "likely" if max(side_frames[c] for c in candidates) >= 2 * need_side + 2 else "possible"
             where = candidates if len(candidates) == 1 else ["one of the two sides (left/right)"]
             out.append(_entry(target, 1, 1, where, conf, anchor_frames, seen, anchors))
+        elif target == "side_mirror" and found == 1 and any(
+                c == 1 and _end_view(res) for (res, _sd), c in zip(side_of, counts)):
+            # a clear front/rear view shows only ONE mirror and no other frame shows the second one
+            out.append(_entry(target, 1, 1, ["side unknown (seen in a front/rear view)"], "possible",
+                              anchor_frames, seen, anchors))
 
     # license plates: one at the FRONT and one at the BACK
     front_seen = rear_seen = False
@@ -476,9 +490,10 @@ def find_missing_pairs(frames, seen, n_frames):
     for res, _sd in side_of:
         names = {r["part"] for r in res}
         fa, ra = any(x in names for x in FRONT_PARTS), any(x in names for x in REAR_PARTS)
-        if fa and not ra:
+        # a frame that clearly shows the FRONT end (front bumper, no rear-end part) or the REAR end
+        if "front_bumper" in names and not names & {"rear_bumper", "taillight", "trunk_lid"}:
             front_frames += 1
-        elif ra and not fa:
+        elif "rear_bumper" in names and not names & {"front_bumper", "headlight", "hood"}:
             rear_frames += 1
         for pl in (r for r in res if r["part"] == "license_plate"):
             end = None
@@ -496,12 +511,12 @@ def find_missing_pairs(frames, seen, n_frames):
                     end = "front" if min(ds, key=ds.get) == "front_bumper" else "rear"
             front_seen |= end == "front"
             rear_seen |= end == "rear"
-    need = min(4, max(2, math.ceil(0.3 * n_frames)))
+    need = max(1, min(4, math.ceil(0.1 * n_frames)))      # one clear photo of that end is enough for a few photos
     lost = [(e, n) for e, seen_it, n in (("front", front_seen, front_frames), ("rear", rear_seen, rear_frames))
             if not seen_it and n >= need]
     if lost:
         found = int(front_seen) + int(rear_seen)
-        conf = "likely" if all(n >= 2 * need for _e, n in lost) else "possible"
+        conf = "likely" if all(n >= max(3, 2 * need) for _e, n in lost) else "possible"
         out.append(_entry("license_plate", found, len(lost), [e + " plate" for e, _n in lost], conf,
                           sum(n for _e, n in lost), seen, FRONT_PARTS + REAR_PARTS))
     return out
