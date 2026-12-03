@@ -35,7 +35,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 PART_MODEL = ROOT / "runs/detect/detector_results_17/car_parts_635/weights/best.pt"
-DAMAGE_MODEL = ROOT / "damage_results/damage_seg/weights/car_damage_HF.pt"
+DAMAGE_MODEL = ROOT / "damage_results/damage_seg/weights/best.pt"
 # OPTIONAL second damage model (e.g. the one trained on 26k images, one class "damage").
 # Used automatically if damage_26/best_26k.pt exists next to this file. Other path: set DAMAGE_MODEL_2=C:\path\best.pt
 _default_m2 = ROOT / "damage_26" / "best_26k.pt"            # your 26k-image model, next to this file
