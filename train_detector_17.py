@@ -11,7 +11,7 @@ PROJECT_ROOT = Path.cwd()
 DATASET_YAML = PROJECT_ROOT / "detector_dataset_17" / "data.yaml"
 
 # YOLO model
-BASE_MODEL = "yolo26s.pt"
+BASE_MODEL = "yolo26m.pt"
 
 # Where training results will be stored
 PROJECT_DIR = PROJECT_ROOT / "detector_results_17"
